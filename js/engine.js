@@ -53,6 +53,38 @@ export function countOn(state, objId, date) {
   return state.entries[objId]?.[date]?.c || 0;
 }
 
+export function failedOn(state, objId, date) {
+  return !!state.entries[objId]?.[date]?.x;
+}
+
+// Objectifs au jour le jour (quotidien, jours de la semaine) : saisie check / croix.
+export const isDayByDay = (version) => version?.freq === 'daily' || version?.freq === 'weekdays';
+
+// Jour vide en attente de saisie : seulement à partir de la mise à jour V2 (meta.assessFrom).
+function pendingDay(state, obj, version, date) {
+  const from = state.meta?.assessFrom;
+  return !!from && date >= from && isDayByDay(version) && !countOn(state, obj.id, date) && !failedOn(state, obj.id, date);
+}
+
+// Jours passés non renseignés, tous objectifs confondus : [{ date, ids: [...] }], du plus récent au plus ancien.
+export function pendingDays(state, today) {
+  const from = state.meta?.assessFrom;
+  if (!from) return [];
+  const byDate = new Map();
+  for (const o of state.objectives) {
+    const start = o.startDate > from ? o.startDate : from;
+    for (const d of eachDay(start, addDays(today, -1))) {
+      const v = versionAt(o, d);
+      if (!scheduledOn(v, d) || exclusionAt(state, o, d)) continue;
+      if (pendingDay(state, o, v, d)) {
+        if (!byDate.has(d)) byDate.set(d, []);
+        byDate.get(d).push(o.id);
+      }
+    }
+  }
+  return [...byDate.entries()].map(([date, ids]) => ({ date, ids })).sort((a, b) => (a.date < b.date ? 1 : -1));
+}
+
 export function expectedOf(version) {
   return version.freq === 'daily' || version.freq === 'weekdays' ? 1 : version.threshold;
 }
@@ -91,6 +123,7 @@ export function periods(state, obj, until, today) {
     else if (!covered || excluded.length > 0) status = 'incomplet';
     else if (done >= expected) status = 'atteint';
     else if (done > 0) status = 'partiel';
+    else if (g.days.every((d) => pendingDay(state, obj, g.version, d))) status = 'a_renseigner';
     else status = 'non_atteint';
 
     out.push({
@@ -163,4 +196,5 @@ export const STATUS_LABEL = {
   suspendu: 'Suspendu',
   incomplet: 'Incomplet, non compté',
   en_cours: 'En cours',
+  a_renseigner: 'À renseigner',
 };

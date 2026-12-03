@@ -1,20 +1,43 @@
 // Stockage des données GOA1 sur l'appareil (localStorage), avec copie de secours et migrations.
 
 import { todayKey, isValidKey } from './dates.js';
+import { SEED } from './seed.js';
+import { emptyRevision, syncDeck, shuffleDeck, applyResult, moveStatus, checkBounds, group } from './revision.js';
 
 const KEY = 'goa1.data';
 const KEY_PREV = 'goa1.data.prev';
-export const SCHEMA = 1;
+export const SCHEMA = 2;
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const now = () => new Date().toISOString();
 
 export function emptyState() {
-  return { schema: SCHEMA, domains: [], objectives: [], entries: {}, specials: [], meta: { createdAt: now(), lastExport: null } };
+  return {
+    schema: SCHEMA, domains: [], objectives: [], entries: {}, specials: [],
+    revision: seededRevision(),
+    meta: { createdAt: now(), lastExport: null, assessFrom: todayKey() },
+  };
+}
+
+// Module Révision pré-rempli avec les cartes de départ, paquet mélangé.
+export function seededRevision(date = todayKey()) {
+  const rev = emptyRevision();
+  rev.groups = SEED.map((g) => ({ id: uid(), ...g, streak: 0, last: null, createdAt: now() }));
+  shuffleDeck(rev, date);
+  return rev;
 }
 
 // Migrations successives : MIGRATIONS[n] transforme un état du schéma n vers n+1.
-const MIGRATIONS = {};
+const MIGRATIONS = {
+  // V1 → V2 : ajout du module Révision. La règle « jour non renseigné = à renseigner »
+  // ne s'applique qu'à partir de la mise à jour ; avant, un jour vide reste « non atteint ».
+  1: (s) => {
+    const revision = seededRevision();
+    // Lien automatique avec un objectif de révision existant, s'il y en a un.
+    revision.linkedObjectiveId = s.objectives.find((o) => /r[ée]vision/i.test(o.name))?.id || null;
+    return { ...s, schema: 2, revision, meta: { ...s.meta, assessFrom: todayKey() } };
+  },
+};
 
 export function migrate(data) {
   let s = data;
@@ -31,6 +54,13 @@ export function validate(s) {
   if (typeof s.schema !== 'number' || s.schema > SCHEMA) throw new Error("Version de données non reconnue par cette version de l'app");
   for (const k of ['domains', 'objectives', 'specials']) if (!Array.isArray(s[k])) throw new Error(`Champ manquant : ${k}`);
   if (!s.entries || typeof s.entries !== 'object') throw new Error('Champ manquant : entries');
+  if (s.schema >= 2) {
+    const r = s.revision;
+    if (!r || !Array.isArray(r.groups) || !Array.isArray(r.deck) || !Array.isArray(r.history)) throw new Error('Module Révision illisible');
+    r.moves ||= [];
+    r.seen ||= [];
+    if (!isValidKey(s.meta?.assessFrom)) throw new Error('Champ manquant : meta.assessFrom');
+  }
   for (const o of s.objectives) {
     if (!o.id || !isValidKey(o.startDate) || !Array.isArray(o.versions) || !o.versions.length || !Array.isArray(o.statusLog)) {
       throw new Error(`Objectif invalide : ${o.name || o.id}`);
@@ -44,13 +74,17 @@ export class Store {
     this.storage = storage;
     this.listeners = [];
     this.state = this.load();
+    // Données mises à niveau : on enregistre tout de suite (l'ancienne version reste en copie de secours).
+    if (this.migrated) this.save();
   }
 
   load() {
     const raw = this.storage.getItem(KEY);
     if (!raw) return emptyState();
     try {
-      return validate(migrate(JSON.parse(raw)));
+      const data = JSON.parse(raw);
+      this.migrated = data.schema < SCHEMA;
+      return validate(migrate(data));
     } catch (e) {
       const prev = this.storage.getItem(KEY_PREV);
       if (prev) return validate(migrate(JSON.parse(prev)));
@@ -158,10 +192,12 @@ export class Store {
     this.state.objectives = this.state.objectives.filter((o) => o.id !== id);
     delete this.state.entries[id];
     this.state.specials.forEach((p) => (p.objectiveIds = p.objectiveIds.filter((x) => x !== id)));
+    if (this.state.revision?.linkedObjectiveId === id) this.state.revision.linkedObjectiveId = null;
     this.save();
   }
 
   // Réalisations : nombre de réalisations d'un objectif un jour donné.
+  // Une saisie positive efface une éventuelle croix ; 0 remet le jour « non renseigné ».
   setCount(objId, date, count) {
     const o = this.objective(objId);
     const byDay = (this.state.entries[objId] ||= {});
@@ -172,6 +208,90 @@ export class Store {
       byDay[date] = { c: count, created: prev?.created || now(), at: now() };
     }
     if (o && count === 0 && !prev) return;
+    this.save();
+  }
+
+  // Croix : pas réussi ce jour-là (saisie explicite). Un deuxième appui l'enlève.
+  setFail(objId, date, on) {
+    const byDay = (this.state.entries[objId] ||= {});
+    const prev = byDay[date];
+    byDay[date] = on ? { c: 0, x: true, created: prev?.created || now(), at: now() } : { c: 0, created: prev?.created || now(), at: now() };
+    this.save();
+  }
+
+  // ----- Révision -----
+  get rev() {
+    return this.state.revision;
+  }
+
+  linkObjective(id) {
+    this.rev.linkedObjectiveId = id || null;
+    this.save();
+  }
+
+  // Résultat de la carte du jour, avec coche automatique de l'objectif lié.
+  reviewCard(id, result, date = todayKey()) {
+    const out = applyResult(this.rev, id, result, date);
+    const o = this.objective(this.rev.linkedObjectiveId);
+    if (o) {
+      const prev = this.state.entries[o.id]?.[date];
+      const max = o.versions.filter((v) => v.from <= date).pop()?.maxPerDay || 1;
+      const byDay = (this.state.entries[o.id] ||= {});
+      byDay[date] = { c: Math.min(max, (prev?.c || 0) + 1), created: prev?.created || now(), at: now() };
+    }
+    this.save();
+    return out;
+  }
+
+  declineSolid(id) {
+    group(this.rev, id).streak = 0;
+    this.save();
+  }
+
+  moveGroup(id, dir, date = todayKey()) {
+    const g = moveStatus(this.rev, id, dir, date);
+    this.save();
+    return g;
+  }
+
+  shuffle(date = todayKey()) {
+    shuffleDeck(this.rev, date);
+    this.save();
+  }
+
+  addGroup({ s, a, b, theme, status }, ayahs) {
+    const r = checkBounds(this.rev, { s, a, b }, ayahs);
+    const g = { id: uid(), s: Number(s), ...r, theme: (theme || '').trim(), status: Number(status) || 0, prayer: false, streak: 0, last: null, createdAt: now() };
+    this.rev.groups.push(g);
+    syncDeck(this.rev);
+    this.save();
+    return g;
+  }
+
+  updateGroup(id, { a, b, theme, prayer }, ayahs) {
+    const g = group(this.rev, id);
+    const r = checkBounds(this.rev, { id, s: g.s, a, b }, ayahs);
+    Object.assign(g, r, { theme: (theme || '').trim(), prayer: g.status === 3 && !!prayer, updatedAt: now() });
+    syncDeck(this.rev);
+    this.save();
+  }
+
+  // Coupe un groupe en deux après le verset k : a..k garde la carte, k+1..b devient une nouvelle carte au même statut.
+  splitGroup(id, k) {
+    const g = group(this.rev, id);
+    k = Number(k);
+    if (!Number.isInteger(k) || k < g.a || k >= g.b) throw new Error(`Choisis un verset entre ${g.a} et ${g.b - 1}`);
+    const tail = { id: uid(), s: g.s, a: k + 1, b: g.b, theme: '', status: g.status, prayer: g.prayer, streak: 0, last: null, createdAt: now() };
+    g.b = k;
+    this.rev.groups.push(tail);
+    syncDeck(this.rev);
+    this.save();
+    return tail;
+  }
+
+  deleteGroup(id) {
+    this.rev.groups = this.rev.groups.filter((g) => g.id !== id);
+    syncDeck(this.rev);
     this.save();
   }
 
