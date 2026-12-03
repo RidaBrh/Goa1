@@ -357,3 +357,8 @@ button.check.on { color: #fff; }
 .preview { margin-top: 14px; border-top: 1px solid var(--line); }
 .preview .vt { font-size: 21px; }
 .preview .dots { text-align: center; color: var(--muted); }
+
+/* Session / révision d'une sourate */
+.session { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 12px;
+  padding: 8px 12px; background: var(--accent-soft); border-radius: 12px; font-size: 14px; }
+.session .btn.link { padding: 0; }

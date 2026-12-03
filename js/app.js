@@ -6,7 +6,7 @@ import { versionAt, statusAt, dayView, stats, freqLabel, periodLabel, STATUS_LAB
 import * as Q from './quran.js';
 import { STATUS, currentCard, doneOn, tourProgress, memorizedWords, nextVerseRef, group } from './revision.js';
 
-export const APP_VERSION = '2.0.0';
+export const APP_VERSION = '2.1.0';
 
 const $main = document.getElementById('main');
 const $title = document.getElementById('title');
@@ -21,7 +21,7 @@ let store;
 const ui = {
   tab: 'today', date: todayKey(), range: '4s', detail: null, showArchived: false,
   // Révision
-  rtab: 'carte', more: false, hide: false, revealed: new Set(), kbCol: 2, kbFilter: '', surah: 18, qErr: null,
+  rtab: 'carte', more: false, focus: null, hide: false, revealed: new Set(), kbCol: 2, kbFilter: '', surah: 18, qErr: null,
 };
 
 // ---------- Démarrage ----------
@@ -683,13 +683,15 @@ function viewCard() {
   const rev = store.rev;
   const today = todayKey();
   const done = doneOn(rev, today);
-  const card = currentCard(rev);
   const tp = tourProgress(rev);
+  // Révision d'une sourate choisie : ses groupes à la suite, dans l'ordre des versets.
+  const f = ui.focus;
+  const card = f ? group(rev, f.queue[f.i]) : currentCard(rev);
   if (!card) {
     return `<div class="empty"><p>Le paquet est vide.</p><p>Fais glisser des groupes en consolidation dans le Kanban pour les réviser.</p>
       <button class="btn primary" data-action="rtab" data-t="kanban">Ouvrir le Kanban</button></div>`;
   }
-  if (done && !ui.more) {
+  if (done && !ui.more && !f) {
     return `<div class="donecard"><div class="big">✓</div><h3>Carte du jour faite</h3>
       <p>${done} carte${done > 1 ? 's' : ''} aujourd'hui · tour : ${tp.seen} / ${tp.total}</p>
       <button class="btn" data-action="more">Une carte de plus</button></div>`;
@@ -700,7 +702,12 @@ function viewCard() {
   for (let a = card.a; a <= card.b; a++) {
     lines += `<div class="v ${ui.revealed.has(a) ? 'shown' : ''}" data-action="reveal" data-a="${a}"><span class="vn">${Q.arabicNum(a)}</span><span class="vt">${esc(Q.verse(card.s, a))}</span></div>`;
   }
-  return `<div class="qcard">
+  const banner = f
+    ? `<div class="session"><span><b>${esc(Q.surahName(f.s))}</b> · groupe ${f.i + 1} / ${f.queue.length}</span><button class="btn link" data-action="end-focus">Quitter</button></div>`
+    : ui.more
+      ? `<div class="session"><span>Session · ${done} carte${done > 1 ? 's' : ''} aujourd'hui</span><button class="btn link" data-action="end-session">Terminer</button></div>`
+      : '';
+  return `${banner}<div class="qcard">
       ${card.theme ? `<div class="theme">${esc(card.theme)}</div>` : ''}
       <div class="qhead"><div><b>${esc(Q.surahName(card.s))}</b><small>versets ${card.a} à ${card.b}</small></div><span class="ar">${esc(Q.surahNameAr(card.s))}</span></div>
       <div class="verses ${ui.hide ? 'hide' : ''}" dir="rtl" lang="ar">${lines}</div>
@@ -711,14 +718,23 @@ function viewCard() {
       <button class="btn big good" data-action="review" data-r="f" data-id="${card.id}">Fluide</button>
       <button class="btn big holes" data-action="review" data-r="t" data-id="${card.id}">Trous</button>
     </div>
-    <p class="note center">Tour : ${tp.seen} / ${tp.total} cartes vues · <button class="btn link" data-action="shuffle">Mélanger le paquet</button></p>`;
+    ${f ? '' : `<p class="note center">Tour : ${tp.seen} / ${tp.total} cartes vues · <button class="btn link" data-action="shuffle">Mélanger le paquet</button></p>`}`;
 }
 
 function afterReview(g, out) {
   vibrate(15);
-  ui.more = false;
+  // Après la première carte du jour, on reste en session : les cartes s'enchaînent jusqu'à « Terminer ».
+  if (ui.focus) {
+    ui.focus.i++;
+    if (ui.focus.i >= ui.focus.queue.length) {
+      toast(`${Q.surahName(ui.focus.s)} révisée en entier`);
+      ui.focus = null;
+      ui.more = false;
+    }
+  } else ui.more = doneOn(store.rev, todayKey()) > 1 || ui.more;
   ui.hide = false;
   ui.revealed = new Set();
+  render();
   if (out.newTour) toast('Tour terminé · paquet mélangé');
   if (out.proposeSolid) {
     openSheet(
@@ -747,6 +763,9 @@ function viewKanban() {
     html += `<section class="kcol" data-col="${i}"><header><span>${label}</span><span class="count">${cards.length}</span></header><div class="klist">
       ${cards.map(kcard).join('') || '<div class="kempty">Vide</div>'}</div></section>`;
   });
+  const fs = Number(ui.kbFilter);
+  const learned = fs ? rev.groups.filter((g) => g.s === fs && g.status >= 1).length : 0;
+  if (learned) html = html.replace('<div class="kb" id="kb">', `<div class="btns" style="margin-top:0"><button class="btn primary" data-action="focus-surah" data-s="${fs}">Réviser ${esc(Q.surahName(fs))} (${learned} groupe${learned > 1 ? 's' : ''})</button></div><div class="kb" id="kb">`);
   return html + `</div><p class="note center">Fais glisser une carte vers la droite pour la faire progresser, vers la gauche pour la faire reculer. Touche-la pour la modifier.</p>`;
 }
 
@@ -874,7 +893,9 @@ function viewDecoupage() {
       <div class="name">Versets ${g.a} à ${g.b} <span class="tag ${g.status < 2 ? 'grey' : ''}">${STATUS[g.status]}</span></div>
       ${g.theme ? `<div class="sub">${esc(g.theme)}</div>` : ''}</div><span style="color:var(--muted)">›</span></button>`;
   }
+  const learned = groups.filter((g) => g.status >= 1).length;
   html += `</div><div class="btns"><button class="btn primary" data-action="new-group">+ Groupe</button>
+    ${learned ? `<button class="btn" data-action="focus-surah" data-s="${s}">Réviser cette sourate (${learned})</button>` : ''}
     ${groups.length ? '' : `<button class="btn" data-action="whole-surah">Sourate entière</button>`}</div>
     <p class="note">Un groupe = des versets qui se suivent et vont ensemble par le sens. Deux groupes d'une même sourate ne peuvent pas se chevaucher.</p>`;
   return html;
@@ -949,6 +970,25 @@ function revisionAction(el) {
     case 'more':
       ui.more = true;
       return render();
+    case 'end-session':
+      ui.more = false;
+      return render();
+    case 'end-focus':
+      ui.focus = null;
+      ui.hide = false;
+      ui.revealed = new Set();
+      return render();
+    case 'focus-surah': {
+      const sn = Number(el.dataset.s);
+      const queue = store.rev.groups.filter((g) => g.s === sn && g.status >= 1).sort((a, b) => a.a - b.a).map((g) => g.id);
+      if (!queue.length) return toast('Aucun groupe appris dans cette sourate');
+      ui.focus = { s: sn, queue, i: 0 };
+      ui.rtab = 'carte';
+      ui.hide = false;
+      ui.revealed = new Set();
+      window.scrollTo(0, 0);
+      return render();
+    }
     case 'hide':
       ui.hide = !ui.hide;
       ui.revealed = new Set();
@@ -961,7 +1001,6 @@ function revisionAction(el) {
     }
     case 'review': {
       const g = group(store.rev, id);
-      ui.more = false;
       const out = store.reviewCard(id, el.dataset.r);
       window.scrollTo(0, 0);
       return afterReview(g, out);
