@@ -1,6 +1,6 @@
 // Fonctionnement hors connexion. Ne touche jamais aux données (stockées à part, dans le navigateur).
 // Changer CACHE à chaque nouvelle version de l'app.
-const CACHE = 'goa1-v2.1.0';
+const CACHE = 'goa1-v3.0.0';
 const FILES = [
   './',
   'index.html',
@@ -12,6 +12,7 @@ const FILES = [
   'js/quran.js',
   'js/revision.js',
   'js/seed.js',
+  'js/learning.js',
   'data/quran.json',
   'fonts/amiri-quran.woff2',
   'manifest.webmanifest',

@@ -3,10 +3,11 @@
 import { todayKey, isValidKey } from './dates.js';
 import { SEED } from './seed.js';
 import { emptyRevision, syncDeck, shuffleDeck, applyResult, moveStatus, checkBounds, group } from './revision.js';
+import { emptyLearning, recordLearning, anchorGroup, recordWeekend, startSurah, undoToday, setOff } from './learning.js';
 
 const KEY = 'goa1.data';
 const KEY_PREV = 'goa1.data.prev';
-export const SCHEMA = 2;
+export const SCHEMA = 3;
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const now = () => new Date().toISOString();
@@ -14,9 +15,27 @@ const now = () => new Date().toISOString();
 export function emptyState() {
   return {
     schema: SCHEMA, domains: [], objectives: [], entries: {}, specials: [],
-    revision: seededRevision(),
+    revision: initLearning(seededRevision(), []),
     meta: { createdAt: now(), lastExport: null, assessFrom: todayKey() },
   };
+}
+
+// Position de départ de l'apprentissage : As Sajda, verset 16 appris (groupe 1 ancré, groupe 3 pas commencé).
+function initLearning(rev, objectives) {
+  const L = emptyLearning();
+  L.linkedObjectiveId = objectives.find((o) => /apprentissage/i.test(o.name))?.id || null;
+  const sajda = rev.groups.filter((g) => g.s === 32);
+  if (sajda.length) {
+    L.s = 32;
+    L.x = 16;
+    for (const g of sajda) {
+      if (g.b <= 16 && g.status === 1) g.status = 2;
+      if (g.a > 17 && g.status === 1) g.status = 0;
+    }
+    syncDeck(rev);
+  }
+  rev.learning = L;
+  return rev;
 }
 
 // Module Révision pré-rempli avec les cartes de départ, paquet mélangé.
@@ -37,6 +56,8 @@ const MIGRATIONS = {
     revision.linkedObjectiveId = s.objectives.find((o) => /r[ée]vision/i.test(o.name))?.id || null;
     return { ...s, schema: 2, revision, meta: { ...s.meta, assessFrom: todayKey() } };
   },
+  // V2 → V3 : module d'apprentissage (position de départ, objectif lié).
+  2: (s) => ({ ...s, schema: 3, revision: initLearning(s.revision, s.objectives) }),
 };
 
 export function migrate(data) {
@@ -60,6 +81,10 @@ export function validate(s) {
     r.moves ||= [];
     r.seen ||= [];
     if (!isValidKey(s.meta?.assessFrom)) throw new Error('Champ manquant : meta.assessFrom');
+  }
+  if (s.schema >= 3) {
+    const L = s.revision.learning;
+    if (!L || !Array.isArray(L.log) || !Array.isArray(L.off)) throw new Error('Module Apprentissage illisible');
   }
   for (const o of s.objectives) {
     if (!o.id || !isValidKey(o.startDate) || !Array.isArray(o.versions) || !o.versions.length || !Array.isArray(o.statusLog)) {
@@ -241,6 +266,72 @@ export class Store {
     }
     this.save();
     return out;
+  }
+
+  // ----- Apprentissage -----
+  get learning() {
+    return this.rev.learning;
+  }
+
+  linkLearnObjective(id) {
+    this.learning.linkedObjectiveId = id || null;
+    this.save();
+  }
+
+  // Coche l'objectif lié (une réalisation par jour suffit).
+  tickLinked(objId, date) {
+    const o = this.objective(objId);
+    if (!o) return;
+    const prev = this.state.entries[o.id]?.[date];
+    if (prev?.c) return;
+    (this.state.entries[o.id] ||= {})[date] = { c: 1, created: prev?.created || now(), at: now() };
+  }
+
+  learn(y, date = todayKey()) {
+    const out = recordLearning(this.rev, date, y);
+    this.tickLinked(this.learning.linkedObjectiveId, date);
+    this.save();
+    return out;
+  }
+
+  anchor(date = todayKey()) {
+    const out = anchorGroup(this.rev, date);
+    this.tickLinked(this.learning.linkedObjectiveId, date);
+    this.save();
+    return out;
+  }
+
+  weekendDone(assembly, date = todayKey()) {
+    recordWeekend(this.rev, date, assembly);
+    this.save();
+  }
+
+  startSurah(sn, date = todayKey()) {
+    startSurah(this.rev, Number(sn), date);
+    this.save();
+  }
+
+  undoLearning(date = todayKey()) {
+    const ok = undoToday(this.rev, date);
+    if (ok) this.save();
+    return ok;
+  }
+
+  // Jour OFF : aussi une période suspendue d'un jour pour les objectifs liés (apprentissage, révision).
+  setOffDay(date, on) {
+    const L = this.learning;
+    const prev = L.off.find((o) => o.d === date);
+    if (prev?.specialId) this.state.specials = this.state.specials.filter((p) => p.id !== prev.specialId);
+    let specialId = null;
+    if (on) {
+      const ids = [L.linkedObjectiveId, this.rev.linkedObjectiveId].filter((id) => id && this.objective(id));
+      if (ids.length) {
+        specialId = uid();
+        this.state.specials.push({ id: specialId, start: date, end: date, reason: 'Jour OFF', objectiveIds: [...new Set(ids)], mode: 'suspension', createdAt: now() });
+      }
+    }
+    setOff(L, date, on, specialId);
+    this.save();
   }
 
   declineSolid(id) {

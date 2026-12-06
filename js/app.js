@@ -4,9 +4,10 @@ import { Store } from './store.js';
 import { todayKey, addDays, addMonths, formatLong, formatFull, formatShort, dayShort, diffDays } from './dates.js';
 import { versionAt, statusAt, dayView, stats, freqLabel, periodLabel, STATUS_LABEL, FREQ, specialAt, pendingDays, isDayByDay, failedOn } from './engine.js';
 import * as Q from './quran.js';
-import { STATUS, currentCard, doneOn, tourProgress, memorizedWords, nextVerseRef, group } from './revision.js';
+import * as LRN from './learning.js';
+import { STATUS, statusLabel, currentCard, doneOn, tourProgress, memorizedWords, nextVerseRef, group } from './revision.js';
 
-export const APP_VERSION = '2.1.0';
+export const APP_VERSION = '3.0.0';
 
 const $main = document.getElementById('main');
 const $title = document.getElementById('title');
@@ -21,7 +22,7 @@ let store;
 const ui = {
   tab: 'today', date: todayKey(), range: '4s', detail: null, showArchived: false,
   // Révision
-  rtab: 'carte', more: false, focus: null, hide: false, revealed: new Set(), kbCol: 2, kbFilter: '', surah: 18, qErr: null,
+  rtab: 'apprendre', more: false, focus: null, openSteps: new Set(), hide: false, revealed: new Set(), kbCol: 2, kbFilter: '', surah: 18, qErr: null,
 };
 
 // ---------- Démarrage ----------
@@ -310,9 +311,13 @@ function viewPlus() {
   html += `</div>
     <h2>Révision</h2>
     <div class="card"><div style="padding:14px">
-      <label class="f" style="margin:0">Objectif coché automatiquement quand une carte est faite
+      <label class="f" style="margin:0">Objectif lié à la révision
         <select id="linkobj"><option value="">Aucun</option>${linkable
           .map((o) => `<option value="${o.id}" ${store.rev.linkedObjectiveId === o.id ? 'selected' : ''}>${esc(o.name)}</option>`)
+          .join('')}</select></label>
+      <label class="f" style="margin:12px 0 0">Objectif lié à l'apprentissage
+        <select id="linklearn"><option value="">Aucun</option>${linkable
+          .map((o) => `<option value="${o.id}" ${store.learning.linkedObjectiveId === o.id ? 'selected' : ''}>${esc(o.name)}</option>`)
           .join('')}</select></label>
     </div></div>
     <h2>Sauvegarde</h2>
@@ -620,6 +625,14 @@ document.addEventListener('change', async (e) => {
     store.linkObjective(e.target.value);
     toast('Enregistré');
   }
+  if (e.target.id === 'linklearn') {
+    store.linkLearnObjective(e.target.value);
+    toast('Enregistré');
+  }
+  if (e.target.id === 'offdate' && e.target.value) {
+    store.setOffDay(e.target.value, true);
+    toast(`Jour OFF prévu : ${formatLong(e.target.value)}`);
+  }
   if (e.target.id === 'kbfilter') { ui.kbFilter = e.target.value; render(); }
   if (e.target.id === 'surahsel') { ui.surah = Number(e.target.value); render(); }
   if (e.target.id === 'import' && e.target.files[0]) {
@@ -660,10 +673,10 @@ const vibrate = (p) => navigator.vibrate?.(p);
 const pctWords = (w) => (Q.ready() ? ((w / Q.totalWordCount()) * 100).toFixed(2).replace('.', ',') + ' %' : '…');
 const memorized = () => (Q.ready() ? memorizedWords(store.rev, Q.wordsIn) : 0);
 const ref = (g) => `${esc(Q.surahName(g.s))} · v. ${g.a === g.b ? g.a : `${g.a}–${g.b}`}`;
-const RTABS = { carte: 'Carte du jour', kanban: 'Kanban', decoupage: 'Découpage' };
+const RTABS = { apprendre: 'Apprendre', carte: 'Réviser', kanban: 'Parcours', decoupage: 'Sourates' };
 
 function viewRevision() {
-  $title.textContent = 'Révision';
+  $title.textContent = 'Hifz';
   if (ui.qErr) return `<div class="empty"><p class="err">${esc(ui.qErr)}</p><p>Ouvre l'app une fois avec une connexion pour charger le texte.</p></div>`;
   if (!Q.ready()) return `<div class="empty"><p>Chargement du texte…</p></div>`;
   const w = memorized();
@@ -674,6 +687,7 @@ function viewRevision() {
       <div class="pnum"><b>${pctWords(w)}</b><small>du Coran mémorisé</small></div></div>`;
   if (ui.rtab === 'kanban') return html + viewKanban();
   if (ui.rtab === 'decoupage') return html + viewDecoupage();
+  if (ui.rtab === 'apprendre') return html + viewLearn();
   return html + viewCard();
 }
 
@@ -686,39 +700,48 @@ function viewCard() {
   const tp = tourProgress(rev);
   // Révision d'une sourate choisie : ses groupes à la suite, dans l'ordre des versets.
   const f = ui.focus;
-  const card = f ? group(rev, f.queue[f.i]) : currentCard(rev);
+  const item = f ? f.queue[f.i] : null;
+  const card = f ? group(rev, item.id) : currentCard(rev);
   if (!card) {
-    return `<div class="empty"><p>Le paquet est vide.</p><p>Fais glisser des groupes en consolidation dans le Kanban pour les réviser.</p>
-      <button class="btn primary" data-action="rtab" data-t="kanban">Ouvrir le Kanban</button></div>`;
+    return `<div class="empty"><p>Le paquet est vide.</p><p>Fais glisser des groupes vers « À enraciner » dans le Parcours pour les réviser.</p>
+      <button class="btn primary" data-action="rtab" data-t="kanban">Ouvrir le Parcours</button></div>`;
+  }
+  if (LRN.isWeekend(today) && !f && !ui.more) {
+    return `<div class="donecard"><div class="big">🌿</div><h3>Week-end</h3>
+      <p>Pas de carte du paquet : place à la sourate en cours.</p>
+      <div class="btns center"><button class="btn primary" data-action="rtab" data-t="apprendre">Aller à Apprendre</button>
+      <button class="btn" data-action="more">Réviser quand même</button></div></div>`;
   }
   if (done && !ui.more && !f) {
-    return `<div class="donecard"><div class="big">✓</div><h3>Carte du jour faite</h3>
-      <p>${done} carte${done > 1 ? 's' : ''} aujourd'hui · tour : ${tp.seen} / ${tp.total}</p>
-      <button class="btn" data-action="more">Une carte de plus</button></div>`;
+    return `<div class="donecard"><div class="big">✓</div><h3>Révision du jour faite</h3>
+      <p>${done} carte${done > 1 ? 's' : ''} aujourd'hui · cycle : ${tp.seen} / ${tp.total}</p>
+      <button class="btn" data-action="more">Continuer</button></div>`;
   }
   const ayahs = Q.ayahCount(card.s);
-  const nxt = nextVerseRef(card, ayahs);
+  const A = item ? item.a : card.a;
+  const B = item ? item.b : card.b;
+  const nxt = nextVerseRef({ s: card.s, b: B }, ayahs);
   let lines = '';
-  for (let a = card.a; a <= card.b; a++) {
+  for (let a = A; a <= B; a++) {
     lines += `<div class="v ${ui.revealed.has(a) ? 'shown' : ''}" data-action="reveal" data-a="${a}"><span class="vn">${Q.arabicNum(a)}</span><span class="vt">${esc(Q.verse(card.s, a))}</span></div>`;
   }
   const banner = f
-    ? `<div class="session"><span><b>${esc(Q.surahName(f.s))}</b> · groupe ${f.i + 1} / ${f.queue.length}</span><button class="btn link" data-action="end-focus">Quitter</button></div>`
+    ? `<div class="session"><span>${f.label ? `${esc(f.label)} · ` : ''}<b>${esc(Q.surahName(f.s))}</b> · groupe ${f.i + 1} / ${f.queue.length}</span><button class="btn link" data-action="end-focus">Quitter</button></div>`
     : ui.more
       ? `<div class="session"><span>Session · ${done} carte${done > 1 ? 's' : ''} aujourd'hui</span><button class="btn link" data-action="end-session">Terminer</button></div>`
       : '';
   return `${banner}<div class="qcard">
       ${card.theme ? `<div class="theme">${esc(card.theme)}</div>` : ''}
-      <div class="qhead"><div><b>${esc(Q.surahName(card.s))}</b><small>versets ${card.a} à ${card.b}</small></div><span class="ar">${esc(Q.surahNameAr(card.s))}</span></div>
+      <div class="qhead"><div><b>${esc(Q.surahName(card.s))}</b><small>versets ${A} à ${B}</small></div><span class="ar">${esc(Q.surahNameAr(card.s))}</span></div>
       <div class="verses ${ui.hide ? 'hide' : ''}" dir="rtl" lang="ar">${lines}</div>
       ${nxt ? `<div class="next"><small>Enchaînement</small><div class="v shown" dir="rtl" lang="ar"><span class="vn">${Q.arabicNum(nxt.a)}</span><span class="vt">${esc(Q.verse(nxt.s, nxt.a))}</span></div></div>` : ''}
     </div>
-    <div class="btns center"><button class="btn link" data-action="hide">${ui.hide ? 'Afficher le texte' : 'Réciter de tête (masquer le texte)'}</button></div>
+    <div class="btns center"><button class="btn link" data-action="hide">${ui.hide ? 'Afficher le texte' : 'Masquer le texte'}</button></div>
     <div class="answer">
       <button class="btn big good" data-action="review" data-r="f" data-id="${card.id}">Fluide</button>
-      <button class="btn big holes" data-action="review" data-r="t" data-id="${card.id}">Trous</button>
+      <button class="btn big holes" data-action="review" data-r="t" data-id="${card.id}">Accrocs</button>
     </div>
-    ${f ? '' : `<p class="note center">Tour : ${tp.seen} / ${tp.total} cartes vues · <button class="btn link" data-action="shuffle">Mélanger le paquet</button></p>`}`;
+    ${f ? '' : `<p class="note center">Cycle : ${tp.seen} / ${tp.total} cartes vues · <button class="btn link" data-action="shuffle">Mélanger le paquet</button></p>`}`;
 }
 
 function afterReview(g, out) {
@@ -727,20 +750,25 @@ function afterReview(g, out) {
   if (ui.focus) {
     ui.focus.i++;
     if (ui.focus.i >= ui.focus.queue.length) {
-      toast(`${Q.surahName(ui.focus.s)} révisée en entier`);
+      const f = ui.focus;
       ui.focus = null;
       ui.more = false;
+      if (f.from === 'weekend' || f.from === 'assembly') {
+        store.weekendDone(f.from === 'assembly');
+        ui.rtab = 'apprendre';
+        toast(f.from === 'assembly' ? 'Assemblage fait' : 'Séance du week-end faite');
+      } else toast(`${Q.surahName(f.s)} révisée en entier`);
     }
   } else ui.more = doneOn(store.rev, todayKey()) > 1 || ui.more;
   ui.hide = false;
   ui.revealed = new Set();
   render();
-  if (out.newTour) toast('Tour terminé · paquet mélangé');
+  if (out.newTour) toast('Cycle terminé · paquet mélangé');
   if (out.proposeSolid) {
     openSheet(
-      `<h3>Passer en Solide ?</h3>
+      `<h3>Passer à 🌳 À récolter ?</h3>
       <p>${ref(g)} : ${g.streak} révisions fluides d'affilée.</p>
-      <div class="btns"><button class="btn primary" data-solid="yes">Oui, en Solide</button><button class="btn" data-solid="no">Pas encore</button></div>`,
+      <div class="btns"><button class="btn primary" data-solid="yes">Oui, à récolter</button><button class="btn" data-solid="no">Pas encore</button></div>`,
       (root) => {
         root.querySelector('[data-solid=yes]').onclick = () => { closeSheet(); moveWithFeedback(g.id, 1); };
         root.querySelector('[data-solid=no]').onclick = () => { store.declineSolid(g.id); closeSheet(); };
@@ -760,7 +788,7 @@ function viewKanban() {
     .join('')}</select></label><div class="kb" id="kb">`;
   STATUS.forEach((label, i) => {
     const cards = list.filter((g) => g.status === i);
-    html += `<section class="kcol" data-col="${i}"><header><span>${label}</span><span class="count">${cards.length}</span></header><div class="klist">
+    html += `<section class="kcol" data-col="${i}"><header><span>${statusLabel(i)}</span><span class="count">${cards.length}</span></header><div class="klist">
       ${cards.map(kcard).join('') || '<div class="kempty">Vide</div>'}</div></section>`;
   });
   const fs = Number(ui.kbFilter);
@@ -771,7 +799,7 @@ function viewKanban() {
 
 function kcard(g) {
   return `<div class="kcard" data-gid="${g.id}"><div class="kt"><b>${esc(Q.surahName(g.s))}</b><span>${g.a === g.b ? g.a : `${g.a}–${g.b}`}</span></div>
-    ${g.theme ? `<small>${esc(g.theme)}</small>` : ''}${g.status === 3 && g.prayer ? '<span class="tag">prière</span>' : ''}${g.last === 't' ? '<span class="tag warn">trous</span>' : ''}</div>`;
+    ${g.theme ? `<small>${esc(g.theme)}</small>` : ''}${g.status === 3 && g.prayer ? '<span class="tag">prière</span>' : ''}${g.last === 't' ? '<span class="tag warn">accrocs</span>' : ''}</div>`;
 }
 
 function colLeft(kb, i) {
@@ -868,9 +896,9 @@ function moveWithFeedback(id, dir) {
     }
   }
   vibrate(dir > 0 ? [12, 40, 28] : 12);
-  if (gained > 0) toast(`${STATUS[g.status]} · +${pctWords(gained)} · total ${pctWords(memorized())}`);
-  else if (gained < 0) toast(`${STATUS[g.status]} · total ${pctWords(memorized())}`);
-  else toast(STATUS[g.status]);
+  if (gained > 0) toast(`${statusLabel(g.status)} · +${pctWords(gained)} · total ${pctWords(memorized())}`);
+  else if (gained < 0) toast(`${statusLabel(g.status)} · total ${pctWords(memorized())}`);
+  else toast(statusLabel(g.status));
 }
 
 // ----- Découpage -----
@@ -890,7 +918,7 @@ function viewDecoupage() {
   if (!groups.length) html += `<div class="row"><div class="main sub">Aucun groupe pour cette sourate.</div></div>`;
   for (const g of groups) {
     html += `<button class="row" data-action="edit-group" data-id="${g.id}"><div class="main">
-      <div class="name">Versets ${g.a} à ${g.b} <span class="tag ${g.status < 2 ? 'grey' : ''}">${STATUS[g.status]}</span></div>
+      <div class="name">Versets ${g.a} à ${g.b} <span class="tag ${g.status < 2 ? 'grey' : ''}">${statusLabel(g.status)}</span></div>
       ${g.theme ? `<div class="sub">${esc(g.theme)}</div>` : ''}</div><span style="color:var(--muted)">›</span></button>`;
   }
   const learned = groups.filter((g) => g.status >= 1).length;
@@ -914,12 +942,12 @@ function groupForm(g) {
       <label class="f">Dernier verset<input name="b" type="number" min="1" max="${n}" value="${b0}" inputmode="numeric" required></label></div>
       <label class="f">Thème (facultatif)<textarea name="theme" maxlength="300" placeholder="Le fil du passage, en une phrase">${esc(g?.theme)}</textarea></label>
       ${g
-        ? `<div class="f">Statut : <b style="color:var(--text)">${STATUS[g.status]}</b></div>
+        ? `<div class="f">Statut : <b style="color:var(--text)">${statusLabel(g.status)}</b></div>
            <div class="btns" style="margin-top:-6px">
-             ${g.status > 0 ? `<button class="btn" type="button" data-move="-1">‹ ${STATUS[g.status - 1]}</button>` : ''}
-             ${g.status < 3 ? `<button class="btn" type="button" data-move="1">${STATUS[g.status + 1]} ›</button>` : ''}</div>
-           ${g.status === 3 ? `<label class="chk"><input type="checkbox" name="prayer" ${g.prayer ? 'checked' : ''}> Entretenue par la prière (hors du paquet)</label>` : ''}`
-        : `<label class="f">Statut<select name="status">${STATUS.map((l, i) => `<option value="${i}">${l}</option>`).join('')}</select></label>`}
+             ${g.status > 0 ? `<button class="btn" type="button" data-move="-1">‹ ${statusLabel(g.status - 1)}</button>` : ''}
+             ${g.status < 3 ? `<button class="btn" type="button" data-move="1">${statusLabel(g.status + 1)} ›</button>` : ''}</div>
+           ${g.status === 3 ? `<label class="chk"><input type="checkbox" name="prayer" ${g.prayer ? 'checked' : ''}> Récitée en prière (hors du paquet)</label>` : ''}`
+        : `<label class="f">Statut<select name="status">${STATUS.map((l, i) => `<option value="${i}">${statusLabel(i)}</option>`).join('')}</select></label>`}
       <div class="btns"><button class="btn primary" type="submit">Enregistrer</button>
         <button class="btn" type="button" data-action="close-sheet">Annuler</button>
         ${g && g.b > g.a ? '<button class="btn" type="button" data-split>Couper en deux</button>' : ''}
@@ -959,6 +987,187 @@ function groupForm(g) {
   );
 }
 
+// ----- Apprendre -----
+
+function textLines(sn, a, b) {
+  let h = '';
+  for (let v = a; v <= b; v++) h += `<div class="v shown"><span class="vn">${Q.arabicNum(v)}</span><span class="vt">${esc(Q.verse(sn, v))}</span></div>`;
+  return `<div class="verses" dir="rtl" lang="ar">${h}</div>`;
+}
+
+// Une étape de la séance : titre, consigne, plage de versets et texte à déplier.
+function step(key, n, title, hint, sn, range, openByDefault = false) {
+  const open = ui.openSteps.has(key) !== openByDefault;
+  return `<div class="step"><div class="sn">${n}</div><div class="sb">
+    <div class="st">${title}</div><div class="sh">${hint}</div>
+    ${range ? `<div class="sr"><b>${esc(Q.surahName(sn))}</b> · versets ${range.a} à ${range.b}
+      <button class="btn link" data-action="step" data-k="${key}">${open ? 'Masquer le texte' : 'Voir le texte'}</button></div>
+      ${open ? textLines(sn, range.a, range.b) : ''}` : ''}
+  </div></div>`;
+}
+
+function offBlock(today) {
+  const L = store.learning;
+  const upcoming = L.off.filter((o) => o.d > today);
+  return `<h2>Jours OFF</h2><div class="card"><div style="padding:12px 14px">
+    <label class="f" style="margin:0">Prévoir un jour OFF<input type="date" id="offdate" min="${today}"></label>
+    ${upcoming.length ? `<div class="offlist">${upcoming.map((o) => `<span class="tag">${esc(formatLong(o.d))} <button class="x" data-action="off-cancel" data-d="${o.d}" aria-label="Retirer">✕</button></span>`).join('')}</div>` : ''}
+    <p class="note" style="margin:8px 0 0">Un jour OFF ne crée aucun retard : tu reprends là où tu t'es arrêté.</p>
+  </div></div>`;
+}
+
+function viewLearn() {
+  const rev = store.rev;
+  const L = rev.learning;
+  const today = todayKey();
+  const p = LRN.plan(rev, today, Q.ayahCount);
+
+  if (p.mode === 'none') return startSurahBlock(p.candidates, 'Aucune sourate en cours. Choisis la prochaine à apprendre.');
+
+  const n = Q.ayahCount(p.s);
+  let html = `<div class="lhead"><div><b>🌱 ${esc(Q.surahName(p.s))}</b><small>${Math.min(L.x, n)} / ${n} versets appris</small></div>
+    <span class="ar">${esc(Q.surahNameAr(p.s))}</span></div>
+    <div class="bar thin"><i style="width:${(Math.min(L.x, n) / n) * 100}%"></i></div>`;
+
+  if (p.mode === 'off') {
+    return html + `<div class="donecard"><div class="big off">💤</div><h3>Jour OFF</h3><p>Rien à faire aujourd'hui, et rien à rattraper.</p>
+      <button class="btn" data-action="off-cancel" data-d="${today}">Finalement, je travaille</button></div>` + offBlock(today);
+  }
+
+  const done = LRN.doneToday(L, today);
+  if (done && (p.mode === 'normal' || p.mode === 'ancrage' || p.mode === 'decoupe')) {
+    const what = done.none ? 'Séance faite, sans nouveau' : done.anchored ? 'Groupe ancré 🌿' : (done.from === done.to ? `Appris : verset ${done.to}` : `Appris : versets ${done.from} à ${done.to}`);
+    return html + `<div class="donecard"><div class="big">✓</div><h3>Séance du jour faite</h3><p>${what}</p>
+      ${done.none || done.to ? '<button class="btn link" data-action="learn-undo">Annuler la saisie</button>' : ''}</div>` + offBlock(today);
+  }
+
+  if (p.mode === 'normal') {
+    html += `<div class="steps">
+      ${step('s1', 1, 'Échauffement', p.prev ? 'Réciter de tête le groupe précédent, en entier' : 'Pas de groupe précédent dans cette sourate : passe à l’étape 2', p.s, p.prev && { a: p.prev.a, b: p.prev.b })}
+      ${step('s2', 2, 'Reprise', p.reprise ? 'Réciter de tête le groupe en cours, jusqu’à hier' : 'Premier jour du groupe : rien à reprendre', p.s, p.reprise)}
+      ${step('s3', 3, 'Nouveau', 'Apprendre ce qui tient dans tes 15 minutes', p.s, { a: p.from, b: p.max }, true)}
+      ${step('s4', 4, 'Accroche', `Réciter le groupe en cours, du verset ${p.g.a} jusqu’aux nouveaux versets`, p.s, null)}
+    </div>
+    <div class="card endcard"><div style="padding:14px">
+      <label class="f" style="margin:0">Appris jusqu'au verset
+        <select id="learnto">${Array.from({ length: p.max - p.from + 1 }, (_, i) => p.from + i).map((v) => `<option value="${v}">${v}${v === p.max ? ' (fin du groupe)' : ''}</option>`).join('')}</select></label>
+      <div class="btns"><button class="btn primary" data-action="learn-done">Valider la séance</button>
+        <button class="btn" data-action="learn-none">Pas de nouveau aujourd'hui</button></div>
+      <button class="btn link" data-action="off-today">Aujourd'hui, jour OFF</button>
+    </div></div>`;
+    return html + offBlock(today);
+  }
+
+  if (p.mode === 'ancrage') {
+    html += `<div class="banner">Groupe terminé ! Aujourd'hui, rien de nouveau : on l'ancre.</div><div class="steps">
+      ${step('a1', 1, 'Groupe terminé', 'Le réciter de tête en entier', p.s, { a: p.g.a, b: p.g.b })}
+      ${step('a2', 2, 'Groupe précédent', p.prev ? 'Le réciter de tête en entier' : 'Pas de groupe précédent : c’est fini pour aujourd’hui', p.s, p.prev && { a: p.prev.a, b: p.prev.b })}
+    </div>
+    <div class="btns"><button class="btn primary" data-action="anchor">C'est fait : 🌿 À enraciner</button>
+      <button class="btn link" data-action="off-today">Aujourd'hui, jour OFF</button></div>`;
+    return html + offBlock(today);
+  }
+
+  if (p.mode === 'decoupe') {
+    return html + `<div class="empty"><p>La suite d'${esc(Q.surahName(p.s))}, à partir du verset ${p.from}, n'est pas encore découpée en groupes.</p>
+      <button class="btn primary" data-action="goto-decoupe" data-s="${p.s}">Découper la suite</button></div>`;
+  }
+
+  if (p.mode === 'weekend') {
+    const done = L.log.some((e) => e.d === today && e.weekend);
+    if (!p.items.length) return html + `<div class="empty"><p>Week-end : rien d'appris encore dans cette sourate. Profite !</p></div>`;
+    const half = Math.ceil(p.items.length / 2);
+    const big = p.items.length > 2;
+    html += `<div class="banner">Week-end : pas de nouveau. Réciter de tête ce qui est appris dans la sourate en cours${big ? ', en entier ou par moitié' : ''}.</div>
+      ${done ? '<p class="note center">✓ Séance du week-end déjà faite aujourd’hui.</p>' : ''}
+      <div class="btns col">
+        <button class="btn ${!big || !p.sat ? 'primary' : ''}" data-action="wk" data-part="all">Toute la sourate (${p.items.length} groupe${p.items.length > 1 ? 's' : ''})</button>
+        ${big ? `<button class="btn ${p.sat ? 'primary' : ''}" data-action="wk" data-part="1">1re moitié (groupes 1 à ${half})</button>
+        <button class="btn" data-action="wk" data-part="2">2e moitié (groupes ${half + 1} à ${p.items.length})</button>` : ''}
+      </div>`;
+    return html + offBlock(today);
+  }
+
+  if (p.mode === 'assemblage') {
+    const ready = p.sessions >= LRN.ASSEMBLY_SESSIONS;
+    html += `<div class="banner">${esc(Q.surahName(p.s))} est apprise en entier, alhamdulillah ! Reste l'assemblage : réciter toute la sourate de tête, le week-end.</div>
+      <div class="card"><div class="row"><div class="main"><div class="name">Assemblage</div><div class="sub">${p.sessions} / ${LRN.ASSEMBLY_SESSIONS} week-ends</div>
+        <div class="bar"><i style="width:${Math.min(100, (p.sessions / LRN.ASSEMBLY_SESSIONS) * 100)}%"></i></div></div></div></div>
+      ${p.weekend ? `<div class="btns"><button class="btn primary" data-action="assembly">Réciter toute la sourate</button></div>` : '<p class="note">En semaine : rien de nouveau, seulement la révision du jour.</p>'}`;
+    return html + startSurahBlock(p.candidates, ready ? 'Assemblage terminé : tu peux passer à la sourate suivante.' : 'Sourate suivante (conseillé après l’assemblage) :', ready) + offBlock(today);
+  }
+  return html;
+}
+
+function startSurahBlock(candidates, msg, primary = true) {
+  if (!candidates.length) return `<div class="empty"><p>${msg}</p><p>Aucune sourate « À semer » : ajoute-en une dans Sourates.</p></div>`;
+  return `<h2>Sourate suivante</h2><div class="card"><div style="padding:14px"><p class="note" style="margin:0 0 10px">${msg}</p>
+    <label class="f" style="margin:0">Sourate<select id="nextsurah">${candidates.map((k) => `<option value="${k}">${k} · ${esc(Q.surahName(k))}</option>`).join('')}</select></label>
+    <div class="btns"><button class="btn ${primary ? 'primary' : ''}" data-action="start-surah">Commencer</button></div></div></div>`;
+}
+
+function learnAction(el) {
+  const today = todayKey();
+  switch (el.dataset.action) {
+    case 'step': {
+      const k = el.dataset.k;
+      ui.openSteps.has(k) ? ui.openSteps.delete(k) : ui.openSteps.add(k);
+      return render();
+    }
+    case 'learn-done': {
+      const y = Number(document.getElementById('learnto').value);
+      const out = store.learn(y);
+      vibrate([12, 40, 28]);
+      ui.openSteps = new Set();
+      return toast(out.groupDone ? 'Groupe terminé ! Demain : jour d’ancrage' : `Appris jusqu’au verset ${y}`);
+    }
+    case 'learn-none':
+      store.learn(null);
+      return toast('Séance faite, sans nouveau');
+    case 'learn-undo':
+      if (store.undoLearning()) toast('Saisie annulée');
+      return;
+    case 'anchor': {
+      const before = memorized();
+      const { g, next } = store.anchor();
+      vibrate([12, 40, 28]);
+      const gained = memorized() - before;
+      return toast(`🌿 Versets ${g.a}-${g.b} à enraciner · +${pctWords(gained)}${next ? ` · groupe suivant : ${next.a}-${next.b}` : ''}`);
+    }
+    case 'wk':
+    case 'assembly': {
+      const p = LRN.plan(store.rev, today, Q.ayahCount);
+      let items = p.mode === 'assemblage'
+        ? LRN.groupsOf(store.rev, p.s).map((g) => ({ id: g.id, a: g.a, b: g.b }))
+        : p.items;
+      const half = Math.ceil(items.length / 2);
+      if (el.dataset.part === '1') items = items.slice(0, half);
+      if (el.dataset.part === '2') items = items.slice(half);
+      ui.focus = { s: p.s, queue: items, i: 0, from: p.mode === 'assemblage' ? 'assembly' : 'weekend', label: p.mode === 'assemblage' ? 'Assemblage' : 'Week-end' };
+      ui.rtab = 'carte';
+      ui.hide = true;
+      ui.revealed = new Set();
+      window.scrollTo(0, 0);
+      return render();
+    }
+    case 'start-surah': {
+      const sn = Number(document.getElementById('nextsurah').value);
+      store.startSurah(sn);
+      return toast(`Bismillah : ${Q.surahName(sn)}`);
+    }
+    case 'off-today':
+      store.setOffDay(today, true);
+      return toast('Jour OFF');
+    case 'off-cancel':
+      store.setOffDay(el.dataset.d, false);
+      return toast('Jour OFF retiré');
+    case 'goto-decoupe':
+      ui.surah = Number(el.dataset.s);
+      ui.rtab = 'decoupage';
+      return render();
+  }
+}
+
 function revisionAction(el) {
   const id = el.dataset.id;
   switch (el.dataset.action) {
@@ -980,7 +1189,7 @@ function revisionAction(el) {
       return render();
     case 'focus-surah': {
       const sn = Number(el.dataset.s);
-      const queue = store.rev.groups.filter((g) => g.s === sn && g.status >= 1).sort((a, b) => a.a - b.a).map((g) => g.id);
+      const queue = store.rev.groups.filter((g) => g.s === sn && g.status >= 1).sort((a, b) => a.a - b.a).map((g) => ({ id: g.id, a: g.a, b: g.b }));
       if (!queue.length) return toast('Aucun groupe appris dans cette sourate');
       ui.focus = { s: sn, queue, i: 0 };
       ui.rtab = 'carte';
@@ -1006,7 +1215,7 @@ function revisionAction(el) {
       return afterReview(g, out);
     }
     case 'shuffle':
-      if (confirm('Mélanger le paquet ? Les cartes à trous passeront dans la première moitié, et un nouveau tour commence.')) {
+      if (confirm('Mélanger le paquet ? Les cartes à accrocs passeront dans la première moitié, et un nouveau cycle commence.')) {
         store.shuffle();
         toast('Paquet mélangé');
       }
@@ -1015,6 +1224,9 @@ function revisionAction(el) {
       return groupForm(null);
     case 'edit-group':
       return groupForm(group(store.rev, id));
+    case 'step': case 'learn-done': case 'learn-none': case 'learn-undo': case 'anchor': case 'wk': case 'assembly':
+    case 'start-surah': case 'off-today': case 'off-cancel': case 'goto-decoupe':
+      return learnAction(el);
     case 'whole-surah':
       store.addGroup({ s: ui.surah, a: 1, b: Q.ayahCount(ui.surah), theme: '', status: 0 }, Q.ayahCount(ui.surah));
       return toast('Sourate ajoutée en entier');

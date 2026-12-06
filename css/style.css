@@ -362,3 +362,27 @@ button.check.on { color: #fff; }
 .session { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-top: 12px;
   padding: 8px 12px; background: var(--accent-soft); border-radius: 12px; font-size: 14px; }
 .session .btn.link { padding: 0; }
+
+/* Apprendre */
+.lhead { display: flex; justify-content: space-between; align-items: center; margin: 14px 2px 6px; }
+.lhead b { display: block; font-size: 17px; }
+.lhead small { color: var(--muted); font-size: 13px; }
+.lhead .ar { font-family: 'Amiri Quran', serif; font-size: 24px; color: var(--accent); }
+.bar.thin { height: 5px; margin: 0 2px 12px; }
+.steps { display: flex; flex-direction: column; gap: 8px; }
+.step { display: flex; gap: 12px; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
+.step .sn { flex: none; width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 14px; }
+.step .sb { flex: 1; min-width: 0; }
+.step .st { font-weight: 600; }
+.step .sh { color: var(--muted); font-size: 13px; margin-top: 2px; }
+.step .sr { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; font-size: 14px; flex-wrap: wrap; }
+.step .sr .btn.link { padding: 0; font-size: 13px; }
+.step .verses .vt { font-size: 22px; }
+.endcard { margin-top: 12px; }
+.banner { background: var(--accent-soft); border-radius: 12px; padding: 10px 12px; font-size: 14px; margin-bottom: 10px; }
+.btns.col { flex-direction: column; }
+.btns.col .btn { width: 100%; }
+.donecard .big.off { background: var(--line); }
+.offlist { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.offlist .tag { display: inline-flex; align-items: center; gap: 6px; }
+.offlist .x { border: 0; background: none; color: inherit; padding: 0; font-size: 12px; cursor: pointer; }

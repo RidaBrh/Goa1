@@ -1,7 +1,9 @@
 // Logique du module Révision : statuts, paquet, carte du jour, mélange, pourcentage.
 // Les fonctions modifient l'objet `rev` passé en paramètre ; le Store se charge d'enregistrer.
 
-export const STATUS = ['À apprendre', 'En apprentissage', 'En consolidation', 'Solide'];
+export const STATUS = ['À semer', 'À arroser', 'À enraciner', 'À récolter'];
+export const STATUS_ICON = ['🌰', '🌱', '🌿', '🌳'];
+export const statusLabel = (i) => `${STATUS_ICON[i]} ${STATUS[i]}`;
 export const PROPOSE_SOLID_AFTER = 3;
 
 const shuffled = (arr, rand) => {
