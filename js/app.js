@@ -8,7 +8,7 @@ import * as LRN from './learning.js';
 import * as CH from './chapters.js';
 import { STATUS, statusLabel, currentCard, doneOn, tourProgress, memorizedWords, nextVerseRef, group } from './revision.js';
 
-export const APP_VERSION = '4.0.0';
+export const APP_VERSION = '4.0.1';
 
 const $main = document.getElementById('main');
 const $title = document.getElementById('title');
@@ -696,6 +696,14 @@ function viewRevision() {
 
 // ----- Soir : paquet de chapitres -----
 
+function chLabel(rev, ch) {
+  const list = CH.chaptersOf(rev, ch.s, Q.ayahCount(ch.s));
+  const i = list.findIndex((c) => c.id === ch.id);
+  const norm = (t) => (t || '').toLowerCase().replace(/[^a-z]/g, '');
+  const named = ch.name && norm(ch.name) !== norm(Q.surahName(ch.s)) ? ` · ${esc(ch.name)}` : '';
+  return list.length > 1 ? `Chapitre ${i + 1} sur ${list.length}${named}` : `Chapitre unique${named}`;
+}
+
 function viewEvening() {
   const rev = store.rev;
   const today = todayKey();
@@ -719,7 +727,7 @@ function viewEvening() {
   const edge = (a, label) => `<div class="next"><small>${label}</small><div class="v shown" dir="rtl" lang="ar"><span class="vn">${Q.arabicNum(a)}</span><span class="vt">${esc(Q.verse(ch.s, a))}</span></div></div>`;
   const banner = ui.more && done ? `<div class="session"><span>Session · ${done} chapitre${done > 1 ? 's' : ''} ce soir</span><button class="btn link" data-action="end-session">Terminer</button></div>` : '';
   return `${banner}<div class="qcard">
-      <div class="theme">${esc(ch.name || 'Chapitre')}${ch.due && ch.due <= today ? ' · à reprendre' : ''}</div>
+      <div class="theme">${chLabel(rev, ch)}${ch.due && ch.due <= today ? ' · à reprendre' : ''}</div>
       <div class="qhead"><div><b>${esc(Q.surahName(ch.s))}</b><small>versets ${ch.a} à ${ch.b}${pg ? ` · ${pg.toFixed(1).replace('.', ',')} pages` : ''}</small></div><span class="ar">${esc(Q.surahNameAr(ch.s))}</span></div>
       ${ch.a > 1 ? edge(ch.a - 1, 'Avant') : ''}
       <div class="verses ${ui.hide ? 'hide' : ''}" dir="rtl" lang="ar">${lines}</div>
@@ -1159,7 +1167,7 @@ function viewLearn() {
       : done.start ? 'Sourate démarrée'
       : done.from === done.to ? `Appris : verset ${done.to}` : `Appris : versets ${done.from} à ${done.to}`;
     return html + `<div class="donecard"><div class="big">✓</div><h3>Séance du matin faite</h3><p>${what}</p>
-      ${done.none || done.to ? '<button class="btn link" data-action="learn-undo">Annuler la saisie</button>' : ''}</div>` + offBlock(today);
+      ${LRN.canUndo(store.rev, today) ? '<button class="btn link" data-action="learn-undo">Annuler la saisie</button>' : ''}</div>` + offBlock(today);
   }
 
   if (p.mode === 'normal') {

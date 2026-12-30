@@ -1,6 +1,6 @@
 // Fonctionnement hors connexion. Ne touche jamais aux données (stockées à part, dans le navigateur).
 // Changer CACHE à chaque nouvelle version de l'app.
-const CACHE = 'goa1-v4.0.0';
+const CACHE = 'goa1-v4.0.1';
 const FILES = [
   './',
   'index.html',

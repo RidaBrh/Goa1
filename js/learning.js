@@ -215,10 +215,17 @@ export function startSurah(rev, s, date, rand, at = new Date().toISOString()) {
 }
 
 // Annule la dernière saisie d'apprentissage du jour (position et fin de chapitre remises comme avant).
+// Annulable seulement si la saisie vient de la V4 et que l'état n'a pas changé depuis (sourate en cours, pas de phase fraîche).
+export function canUndo(rev, date) {
+  const L = rev.learning;
+  const last = L.log[L.log.length - 1];
+  return !!(last && last.d === date && (last.none || last.to) && 'prevX' in last && L.s != null && !L.fresh && last.s === L.s);
+}
+
 export function undoToday(rev, date) {
   const L = rev.learning;
   const last = L.log[L.log.length - 1];
-  if (!last || last.d !== date || !(last.none || last.to)) return false;
+  if (!canUndo(rev, date)) return false;
   L.log.pop();
   L.x = last.prevX;
   L.pendingChapter = last.prevPending ?? null;
