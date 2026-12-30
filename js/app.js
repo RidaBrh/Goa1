@@ -5,9 +5,10 @@ import { todayKey, addDays, addMonths, formatLong, formatFull, formatShort, dayS
 import { versionAt, statusAt, dayView, stats, freqLabel, periodLabel, STATUS_LABEL, FREQ, specialAt, pendingDays, isDayByDay, failedOn } from './engine.js';
 import * as Q from './quran.js';
 import * as LRN from './learning.js';
+import * as CH from './chapters.js';
 import { STATUS, statusLabel, currentCard, doneOn, tourProgress, memorizedWords, nextVerseRef, group } from './revision.js';
 
-export const APP_VERSION = '3.0.0';
+export const APP_VERSION = '4.0.0';
 
 const $main = document.getElementById('main');
 const $title = document.getElementById('title');
@@ -693,7 +694,68 @@ function viewRevision() {
 
 // ----- Carte du jour -----
 
+// ----- Soir : paquet de chapitres -----
+
+function viewEvening() {
+  const rev = store.rev;
+  const today = todayKey();
+  const ti = CH.tourInfo(rev, Q.pagesIn);
+  const done = CH.eveningDoneOn(rev, today);
+  const ch = CH.nextEvening(rev, today);
+  if (!ch) return `<div class="empty"><p>Le paquet du soir est vide.</p><p>Les chapitres y entrent à la fin de la phase « sourate fraîche ».</p></div>`;
+  const dueCount = CH.inDeck(rev).filter((c) => c.due && c.due <= today).length;
+  const info = `Paquet : ${ti.size} chapitre${ti.size > 1 ? 's' : ''} · ${ti.n} par soir · un tour en ${ti.days} jours environ${dueCount ? ` · ${dueCount} à reprendre (accrocs)` : ''}`;
+  if (done >= ti.n && !ui.more) {
+    return `<div class="donecard"><div class="big">✓</div><h3>Révision du soir faite</h3>
+      <p>${done} chapitre${done > 1 ? 's' : ''} ce soir</p>
+      <button class="btn" data-action="more">Continuer</button></div><p class="note center">${info}</p>`;
+  }
+  const n = Q.ayahCount(ch.s);
+  const pg = Q.pagesIn(ch.s, ch.a, ch.b);
+  let lines = '';
+  for (let a = ch.a; a <= ch.b; a++) {
+    lines += `<div class="v ${ui.revealed.has(a) ? 'shown' : ''}" data-action="reveal" data-a="${a}"><span class="vn">${Q.arabicNum(a)}</span><span class="vt">${esc(Q.verse(ch.s, a))}</span></div>`;
+  }
+  const edge = (a, label) => `<div class="next"><small>${label}</small><div class="v shown" dir="rtl" lang="ar"><span class="vn">${Q.arabicNum(a)}</span><span class="vt">${esc(Q.verse(ch.s, a))}</span></div></div>`;
+  const banner = ui.more && done ? `<div class="session"><span>Session · ${done} chapitre${done > 1 ? 's' : ''} ce soir</span><button class="btn link" data-action="end-session">Terminer</button></div>` : '';
+  return `${banner}<div class="qcard">
+      <div class="theme">${esc(ch.name || 'Chapitre')}${ch.due && ch.due <= today ? ' · à reprendre' : ''}</div>
+      <div class="qhead"><div><b>${esc(Q.surahName(ch.s))}</b><small>versets ${ch.a} à ${ch.b}${pg ? ` · ${pg.toFixed(1).replace('.', ',')} pages` : ''}</small></div><span class="ar">${esc(Q.surahNameAr(ch.s))}</span></div>
+      ${ch.a > 1 ? edge(ch.a - 1, 'Avant') : ''}
+      <div class="verses ${ui.hide ? 'hide' : ''}" dir="rtl" lang="ar">${lines}</div>
+      ${ch.b < n ? edge(ch.b + 1, 'Après') : ''}
+    </div>
+    <div class="btns center"><button class="btn link" data-action="hide">${ui.hide ? 'Afficher le texte' : 'Masquer le texte'}</button></div>
+    <div class="answer">
+      <button class="btn big good" data-action="eve" data-r="f" data-id="${ch.id}">Fluide</button>
+      <button class="btn big holes" data-action="eve" data-r="t" data-id="${ch.id}">Accrocs</button>
+    </div>
+    <p class="note center">${info}</p>`;
+}
+
+function afterEvening(ch, out) {
+  vibrate(15);
+  ui.hide = false;
+  ui.revealed = new Set();
+  if (CH.eveningDoneOn(store.rev, todayKey()) > 1) ui.more = true;
+  render();
+  if (out.proposeHarvest) {
+    openSheet(
+      `<h3>Passer à 🌳 À récolter ?</h3>
+      <p>${esc(ch.name || Q.surahName(ch.s))} : ${ch.streak} révisions fluides d'affilée.</p>
+      <div class="btns"><button class="btn primary" data-solid="yes">Oui, à récolter</button><button class="btn" data-solid="no">Pas encore</button></div>`,
+      (root) => {
+        root.querySelector('[data-solid=yes]').onclick = () => { const k = store.harvestChapter(ch.id); closeSheet(); vibrate([12, 40, 28]); toast(`🌳 ${k} groupe${k > 1 ? 's' : ''} à récolter`); };
+        root.querySelector('[data-solid=no]').onclick = () => { store.declineHarvest(ch.id); closeSheet(); };
+      }
+    );
+  } else toast(out && ch.due ? 'Revient dans 2 jours' : 'En fin de paquet');
+}
+
+// ----- Révision d'une sourate choisie (groupes à la suite) -----
+
 function viewCard() {
+  if (!ui.focus) return viewEvening();
   const rev = store.rev;
   const today = todayKey();
   const done = doneOn(rev, today);
@@ -705,12 +767,6 @@ function viewCard() {
   if (!card) {
     return `<div class="empty"><p>Le paquet est vide.</p><p>Fais glisser des groupes vers « À enraciner » dans le Parcours pour les réviser.</p>
       <button class="btn primary" data-action="rtab" data-t="kanban">Ouvrir le Parcours</button></div>`;
-  }
-  if (LRN.isWeekend(today) && !f && !ui.more) {
-    return `<div class="donecard"><div class="big">🌿</div><h3>Week-end</h3>
-      <p>Pas de carte du paquet : place à la sourate en cours.</p>
-      <div class="btns center"><button class="btn primary" data-action="rtab" data-t="apprendre">Aller à Apprendre</button>
-      <button class="btn" data-action="more">Réviser quand même</button></div></div>`;
   }
   if (done && !ui.more && !f) {
     return `<div class="donecard"><div class="big">✓</div><h3>Révision du jour faite</h3>
@@ -753,11 +809,7 @@ function afterReview(g, out) {
       const f = ui.focus;
       ui.focus = null;
       ui.more = false;
-      if (f.from === 'weekend' || f.from === 'assembly') {
-        store.weekendDone(f.from === 'assembly');
-        ui.rtab = 'apprendre';
-        toast(f.from === 'assembly' ? 'Assemblage fait' : 'Séance du week-end faite');
-      } else toast(`${Q.surahName(f.s)} révisée en entier`);
+      toast(`${Q.surahName(f.s)} révisée en entier`);
     }
   } else ui.more = doneOn(store.rev, todayKey()) > 1 || ui.more;
   ui.hide = false;
@@ -926,7 +978,65 @@ function viewDecoupage() {
     ${learned ? `<button class="btn" data-action="focus-surah" data-s="${s}">Réviser cette sourate (${learned})</button>` : ''}
     ${groups.length ? '' : `<button class="btn" data-action="whole-surah">Sourate entière</button>`}</div>
     <p class="note">Un groupe = des versets qui se suivent et vont ensemble par le sens. Deux groupes d'une même sourate ne peuvent pas se chevaucher.</p>`;
+
+  // Chapitres : unité de révision, 2 à 3 pages, sur des frontières de groupes.
+  const chs = rev.chapters.filter((c) => c.s === s).sort((a, b) => a.a - b.a);
+  const tot = Q.pagesIn(s, 1, n);
+  html += `<h2>Chapitres <span class="count">${tot ? `${tot.toFixed(1).replace('.', ',')} pages au total` : ''}</span></h2><div class="card">`;
+  if (!chs.length) html += `<div class="row"><div class="main sub">Aucun chapitre : la sourate entière compte comme un seul chapitre.</div></div>`;
+  for (const c of chs) {
+    const pg = Q.pagesIn(s, c.a, c.b);
+    const off = pg && (pg < 2 || pg > 3) ? ' warn' : '';
+    html += `<button class="row" data-action="edit-chapter" data-id="${c.id}"><div class="main">
+      <div class="name">Versets ${c.a} à ${c.b} <span class="tag${off}">${pg ? pg.toFixed(1).replace('.', ',') : '?'} p.</span>${store.rev.cdeck.includes(c.id) ? ' <span class="tag grey">paquet du soir</span>' : ''}</div>
+      ${c.name ? `<div class="sub">${esc(c.name)}</div>` : ''}</div><span style="color:var(--muted)">›</span></button>`;
+  }
+  html += `</div><div class="btns">${groups.length ? '<button class="btn" data-action="new-chapter">+ Chapitre</button>' : ''}</div>
+    <p class="note">Un chapitre = 2 à 3 pages de mushaf, coupé là où le sens change, au début et à la fin d'un groupe. Un nombre de pages en dehors de cette fourchette est signalé.</p>`;
   return html;
+}
+
+function chapterForm(c) {
+  const s = c ? c.s : ui.surah;
+  const groups = store.rev.groups.filter((g) => g.s === s).sort((a, b) => a.a - b.a);
+  const starts = groups.map((g) => g.a);
+  const ends = groups.map((g) => g.b);
+  const others = store.rev.chapters.filter((x) => x.s === s && x !== c);
+  const a0 = c ? c.a : (starts.find((v) => !others.some((o) => o.a <= v && v <= o.b)) ?? starts[0]);
+  const b0 = c ? c.b : (ends.find((v) => v >= a0) ?? ends[ends.length - 1]);
+  openSheet(
+    `<form><h3>${esc(Q.surahName(s))} · ${c ? 'chapitre' : 'nouveau chapitre'}</h3>
+      <div class="two"><label class="f">Du verset<select name="a">${starts.map((v) => `<option value="${v}" ${v === a0 ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
+      <label class="f">Au verset<select name="b">${ends.map((v) => `<option value="${v}" ${v === b0 ? 'selected' : ''}>${v}</option>`).join('')}</select></label></div>
+      <p class="note pgnote" style="margin:-4px 0 10px"></p>
+      <label class="f">Nom (facultatif)<input name="name" maxlength="80" value="${esc(c?.name)}" placeholder="Ex. Moussa et al-Khidr"></label>
+      <div class="btns"><button class="btn primary" type="submit">Enregistrer</button>
+        <button class="btn" type="button" data-action="close-sheet">Annuler</button>
+        ${c ? '<button class="btn danger" type="button" data-del>Supprimer</button>' : ''}</div>
+    </form>`,
+    (root) => {
+      const form = root.querySelector('form');
+      const note = root.querySelector('.pgnote');
+      const upd = () => {
+        const a = Number(form.a.value), b = Number(form.b.value);
+        const pg = b >= a ? Q.pagesIn(s, a, b) : null;
+        note.textContent = pg ? `${pg.toFixed(1).replace('.', ',')} pages${pg < 2 || pg > 3 ? ' · en dehors de la fourchette de 2 à 3 pages' : ''}` : '';
+      };
+      form.addEventListener('change', upd);
+      upd();
+      form.onsubmit = (e) => {
+        e.preventDefault();
+        const ok = guard(form, () => {
+          if (c) store.updateChapter(c.id, { a: form.a.value, b: form.b.value, name: form.name.value });
+          else store.addChapter({ s, a: form.a.value, b: form.b.value, name: form.name.value });
+        });
+        if (ok) { closeSheet(); toast('Enregistré'); }
+      };
+      root.querySelector('[data-del]')?.addEventListener('click', () => {
+        if (confirm(`Supprimer le chapitre ${c.a}-${c.b} ?${store.rev.cdeck.includes(c.id) ? ' Il sortira du paquet du soir.' : ''}`)) { store.deleteChapter(c.id); closeSheet(); toast('Chapitre supprimé'); }
+      });
+    }
+  );
 }
 
 function groupForm(g) {
@@ -1022,12 +1132,19 @@ function viewLearn() {
   const today = todayKey();
   const p = LRN.plan(rev, today, Q.ayahCount);
 
-  if (p.mode === 'none') return startSurahBlock(p.candidates, 'Aucune sourate en cours. Choisis la prochaine à apprendre.');
+  // Starting blocks : sourate suivante prête, rien ne se lance tout seul.
+  if (p.mode === 'ready') {
+    return `<div class="donecard"><div class="big">🌱</div><h3>Prêt pour la suite</h3>
+      <p>Aucune sourate en cours. La prochaine attend ton signal.</p></div>
+      ${startSurahBlock(p.candidates)}
+      <div class="btns center"><button class="btn link" data-action="extra-evening">Réviser un chapitre du paquet en attendant</button></div>` + offBlock(today);
+  }
 
   const n = Q.ayahCount(p.s);
-  let html = `<div class="lhead"><div><b>🌱 ${esc(Q.surahName(p.s))}</b><small>${Math.min(L.x, n)} / ${n} versets appris</small></div>
+  const x = p.mode === 'fresh' ? n : Math.min(L.x, n);
+  let html = `<div class="lhead"><div><b>${p.mode === 'fresh' ? '🌿' : '🌱'} ${esc(Q.surahName(p.s))}</b><small>${p.mode === 'fresh' ? 'sourate fraîche' : `${x} / ${n} versets appris`}</small></div>
     <span class="ar">${esc(Q.surahNameAr(p.s))}</span></div>
-    <div class="bar thin"><i style="width:${(Math.min(L.x, n) / n) * 100}%"></i></div>`;
+    <div class="bar thin"><i style="width:${(x / n) * 100}%"></i></div>`;
 
   if (p.mode === 'off') {
     return html + `<div class="donecard"><div class="big off">💤</div><h3>Jour OFF</h3><p>Rien à faire aujourd'hui, et rien à rattraper.</p>
@@ -1035,9 +1152,13 @@ function viewLearn() {
   }
 
   const done = LRN.doneToday(L, today);
-  if (done && (p.mode === 'normal' || p.mode === 'ancrage' || p.mode === 'decoupe')) {
-    const what = done.none ? 'Séance faite, sans nouveau' : done.anchored ? 'Groupe ancré 🌿' : (done.from === done.to ? `Appris : verset ${done.to}` : `Appris : versets ${done.from} à ${done.to}`);
-    return html + `<div class="donecard"><div class="big">✓</div><h3>Séance du jour faite</h3><p>${what}</p>
+  if (done) {
+    const what = done.none ? 'Séance faite, sans nouveau'
+      : done.anchored ? 'Groupe ancré 🌿'
+      : done.chapter ? `Chapitre récité · ${done.r === 'f' ? 'fluide' : 'avec accrocs'}`
+      : done.start ? 'Sourate démarrée'
+      : done.from === done.to ? `Appris : verset ${done.to}` : `Appris : versets ${done.from} à ${done.to}`;
+    return html + `<div class="donecard"><div class="big">✓</div><h3>Séance du matin faite</h3><p>${what}</p>
       ${done.none || done.to ? '<button class="btn link" data-action="learn-undo">Annuler la saisie</button>' : ''}</div>` + offBlock(today);
   }
 
@@ -1068,42 +1189,43 @@ function viewLearn() {
     return html + offBlock(today);
   }
 
+  if (p.mode === 'rappel' || p.mode === 'chapitre' || p.mode === 'fresh') {
+    const d = p.day;
+    const banner = p.mode === 'rappel'
+      ? `Rappel : ce chapitre n'a pas été récité depuis ${p.since === Infinity ? 'longtemps' : `${p.since} jours`}. Rien de nouveau aujourd'hui.`
+      : p.mode === 'chapitre'
+        ? 'Chapitre terminé ! Aujourd’hui, on le récite en entier, sans rien de nouveau.'
+        : p.F.extra != null
+          ? `Tours terminés. Encore ${p.F.extra} récitation${p.F.extra > 1 ? 's' : ''} du dernier chapitre, le moins revu.`
+          : `Tour ${p.F.done + 1} sur ${LRN.FRESH_TOURS} · chapitre ${p.F.idx + 1} sur ${p.total}${p.F.done + 1 > LRN.FRESH_TOURS ? ' (tour supplémentaire : les 2 derniers doivent être fluides)' : ''}`;
+    const pg = Q.pagesIn(d.ch.s, d.a, d.b);
+    html += `<div class="banner">${banner}</div>
+      <div class="chtitle"><b>${esc(d.ch.name || 'Chapitre')}</b><small>versets ${d.a} à ${d.b}${pg ? ` · ${pg.toFixed(1).replace('.', ',')} page${pg >= 2 ? 's' : ''}` : ''}</small></div>
+      <div class="steps">
+      ${d.before ? step('c0', '↑', 'Jonction', 'Le dernier groupe du chapitre précédent', p.s, { a: d.before.a, b: d.before.b }) : ''}
+      ${step('c1', '●', 'Le chapitre', 'Le réciter de tête, d’une traite', p.s, { a: d.a, b: d.b })}
+      ${d.after ? step('c2', '↓', 'Jonction', 'Le premier groupe du chapitre suivant', p.s, { a: d.after.a, b: d.after.b }) : ''}
+      </div>
+      <div class="answer">
+        <button class="btn big good" data-action="chday" data-r="f">Fluide</button>
+        <button class="btn big holes" data-action="chday" data-r="t">Accrocs</button>
+      </div>
+      <div class="btns center"><button class="btn link" data-action="off-today">Aujourd'hui, jour OFF</button></div>`;
+    return html + offBlock(today);
+  }
+
   if (p.mode === 'decoupe') {
     return html + `<div class="empty"><p>La suite d'${esc(Q.surahName(p.s))}, à partir du verset ${p.from}, n'est pas encore découpée en groupes.</p>
       <button class="btn primary" data-action="goto-decoupe" data-s="${p.s}">Découper la suite</button></div>`;
   }
-
-  if (p.mode === 'weekend') {
-    const done = L.log.some((e) => e.d === today && e.weekend);
-    if (!p.items.length) return html + `<div class="empty"><p>Week-end : rien d'appris encore dans cette sourate. Profite !</p></div>`;
-    const half = Math.ceil(p.items.length / 2);
-    const big = p.items.length > 2;
-    html += `<div class="banner">Week-end : pas de nouveau. Réciter de tête ce qui est appris dans la sourate en cours${big ? ', en entier ou par moitié' : ''}.</div>
-      ${done ? '<p class="note center">✓ Séance du week-end déjà faite aujourd’hui.</p>' : ''}
-      <div class="btns col">
-        <button class="btn ${!big || !p.sat ? 'primary' : ''}" data-action="wk" data-part="all">Toute la sourate (${p.items.length} groupe${p.items.length > 1 ? 's' : ''})</button>
-        ${big ? `<button class="btn ${p.sat ? 'primary' : ''}" data-action="wk" data-part="1">1re moitié (groupes 1 à ${half})</button>
-        <button class="btn" data-action="wk" data-part="2">2e moitié (groupes ${half + 1} à ${p.items.length})</button>` : ''}
-      </div>`;
-    return html + offBlock(today);
-  }
-
-  if (p.mode === 'assemblage') {
-    const ready = p.sessions >= LRN.ASSEMBLY_SESSIONS;
-    html += `<div class="banner">${esc(Q.surahName(p.s))} est apprise en entier, alhamdulillah ! Reste l'assemblage : réciter toute la sourate de tête, le week-end.</div>
-      <div class="card"><div class="row"><div class="main"><div class="name">Assemblage</div><div class="sub">${p.sessions} / ${LRN.ASSEMBLY_SESSIONS} week-ends</div>
-        <div class="bar"><i style="width:${Math.min(100, (p.sessions / LRN.ASSEMBLY_SESSIONS) * 100)}%"></i></div></div></div></div>
-      ${p.weekend ? `<div class="btns"><button class="btn primary" data-action="assembly">Réciter toute la sourate</button></div>` : '<p class="note">En semaine : rien de nouveau, seulement la révision du jour.</p>'}`;
-    return html + startSurahBlock(p.candidates, ready ? 'Assemblage terminé : tu peux passer à la sourate suivante.' : 'Sourate suivante (conseillé après l’assemblage) :', ready) + offBlock(today);
-  }
   return html;
 }
 
-function startSurahBlock(candidates, msg, primary = true) {
-  if (!candidates.length) return `<div class="empty"><p>${msg}</p><p>Aucune sourate « À semer » : ajoute-en une dans Sourates.</p></div>`;
-  return `<h2>Sourate suivante</h2><div class="card"><div style="padding:14px"><p class="note" style="margin:0 0 10px">${msg}</p>
-    <label class="f" style="margin:0">Sourate<select id="nextsurah">${candidates.map((k) => `<option value="${k}">${k} · ${esc(Q.surahName(k))}</option>`).join('')}</select></label>
-    <div class="btns"><button class="btn ${primary ? 'primary' : ''}" data-action="start-surah">Commencer</button></div></div></div>`;
+function startSurahBlock(candidates) {
+  if (!candidates.length) return `<div class="empty"><p>Aucune sourate « À semer » : ajoute-en une dans Sourates.</p></div>`;
+  return `<div class="card"><div style="padding:14px">
+    <label class="f" style="margin:0">Sourate suivante<select id="nextsurah">${candidates.map((k) => `<option value="${k}">${k} · ${esc(Q.surahName(k))}</option>`).join('')}</select></label>
+    <div class="btns"><button class="btn primary" data-action="start-surah">Démarrer</button></div></div></div>`;
 }
 
 function learnAction(el) {
@@ -1119,7 +1241,7 @@ function learnAction(el) {
       const out = store.learn(y);
       vibrate([12, 40, 28]);
       ui.openSteps = new Set();
-      return toast(out.groupDone ? 'Groupe terminé ! Demain : jour d’ancrage' : `Appris jusqu’au verset ${y}`);
+      return toast(out.needsAnchor ? 'Groupe terminé ! Demain : jour d’ancrage' : out.groupDone ? 'Groupe terminé' : `Appris jusqu’au verset ${y}`);
     }
     case 'learn-none':
       store.learn(null);
@@ -1134,22 +1256,17 @@ function learnAction(el) {
       const gained = memorized() - before;
       return toast(`🌿 Versets ${g.a}-${g.b} à enraciner · +${pctWords(gained)}${next ? ` · groupe suivant : ${next.a}-${next.b}` : ''}`);
     }
-    case 'wk':
-    case 'assembly': {
-      const p = LRN.plan(store.rev, today, Q.ayahCount);
-      let items = p.mode === 'assemblage'
-        ? LRN.groupsOf(store.rev, p.s).map((g) => ({ id: g.id, a: g.a, b: g.b }))
-        : p.items;
-      const half = Math.ceil(items.length / 2);
-      if (el.dataset.part === '1') items = items.slice(0, half);
-      if (el.dataset.part === '2') items = items.slice(half);
-      ui.focus = { s: p.s, queue: items, i: 0, from: p.mode === 'assemblage' ? 'assembly' : 'weekend', label: p.mode === 'assemblage' ? 'Assemblage' : 'Week-end' };
-      ui.rtab = 'carte';
-      ui.hide = true;
-      ui.revealed = new Set();
-      window.scrollTo(0, 0);
-      return render();
+    case 'chday': {
+      const out = store.chapterDay(el.dataset.r);
+      vibrate(el.dataset.r === 'f' ? [12, 40, 28] : 15);
+      ui.openSteps = new Set();
+      if (out.finished) return toast(`${Q.surahName(out.finished)} rejoint le paquet du soir`);
+      return toast(el.dataset.r === 'f' ? 'Chapitre fluide' : 'Noté : accrocs');
     }
+    case 'extra-evening':
+      ui.rtab = 'carte';
+      ui.more = true;
+      return render();
     case 'start-surah': {
       const sn = Number(document.getElementById('nextsurah').value);
       store.startSurah(sn);
@@ -1208,6 +1325,12 @@ function revisionAction(el) {
       ui.revealed.has(a) ? ui.revealed.delete(a) : ui.revealed.add(a);
       return el.classList.toggle('shown');
     }
+    case 'eve': {
+      const ch = CH.chapter(store.rev, id);
+      const out = store.eveningReview(id, el.dataset.r);
+      window.scrollTo(0, 0);
+      return afterEvening(ch, out);
+    }
     case 'review': {
       const g = group(store.rev, id);
       const out = store.reviewCard(id, el.dataset.r);
@@ -1222,9 +1345,13 @@ function revisionAction(el) {
       return;
     case 'new-group':
       return groupForm(null);
+    case 'new-chapter':
+      return chapterForm(null);
+    case 'edit-chapter':
+      return chapterForm(CH.chapter(store.rev, id));
     case 'edit-group':
       return groupForm(group(store.rev, id));
-    case 'step': case 'learn-done': case 'learn-none': case 'learn-undo': case 'anchor': case 'wk': case 'assembly':
+    case 'step': case 'learn-done': case 'learn-none': case 'learn-undo': case 'anchor': case 'chday': case 'extra-evening':
     case 'start-surah': case 'off-today': case 'off-cancel': case 'goto-decoupe':
       return learnAction(el);
     case 'whole-surah':

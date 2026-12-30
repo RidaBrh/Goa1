@@ -3,11 +3,13 @@
 import { todayKey, isValidKey } from './dates.js';
 import { SEED } from './seed.js';
 import { emptyRevision, syncDeck, shuffleDeck, applyResult, moveStatus, checkBounds, group } from './revision.js';
-import { emptyLearning, recordLearning, anchorGroup, recordWeekend, startSurah, undoToday, setOff } from './learning.js';
+import { emptyLearning, recordLearning, anchorGroup, recordChapterDay, startSurah, startFresh, undoToday, setOff, groupsOf } from './learning.js';
+import { SEED_CHAPTERS, checkChapter, chapter, reviewEvening } from './chapters.js';
+import { ayahCount } from './quran.js';
 
 const KEY = 'goa1.data';
 const KEY_PREV = 'goa1.data.prev';
-export const SCHEMA = 3;
+export const SCHEMA = 4;
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const now = () => new Date().toISOString();
@@ -15,7 +17,7 @@ const now = () => new Date().toISOString();
 export function emptyState() {
   return {
     schema: SCHEMA, domains: [], objectives: [], entries: {}, specials: [],
-    revision: initLearning(seededRevision(), []),
+    revision: initChapters(initLearning(seededRevision(), [])),
     meta: { createdAt: now(), lastExport: null, assessFrom: todayKey() },
   };
 }
@@ -35,6 +37,25 @@ function initLearning(rev, objectives) {
     syncDeck(rev);
   }
   rev.learning = L;
+  return rev;
+}
+
+// V4 : chapitres de départ, paquet du soir, dates de dernière récitation, sourate fraîche.
+function initChapters(rev, date = todayKey()) {
+  const L = rev.learning;
+  rev.chapters = SEED_CHAPTERS.map((c) => ({ id: uid(), ...c, last: null, lastSeen: null, streak: 0, due: null, createdAt: now() }));
+  rev.chistory = [];
+  Object.assign(L, { lastRec: {}, pendingChapter: null, fresh: null, freshInit: null });
+  if (L.s) for (const g of groupsOf(rev, L.s)) if (g.b <= L.x) L.lastRec[g.id] = date;
+  // As Sajda : 2 récitations complètes faites depuis le 26/12, avec accrocs → reprise au tour 3.
+  if (L.s === 32) L.freshInit = { s: 32, done: 2 };
+  if (L.s && L.x >= ayahCount(L.s) && groupsOf(rev, L.s).every((g) => g.status >= 2)) startFresh(rev, L.s);
+  // Paquet du soir : chapitres des sourates entièrement acquises (hors sourate en cours ou fraîche),
+  // ceux dont un groupe avait des accrocs à la dernière révision en premier.
+  const busy = new Set([L.s, L.fresh?.s].filter(Boolean));
+  const rooted = rev.chapters.filter((c) => !busy.has(c.s) && groupsOf(rev, c.s).length && groupsOf(rev, c.s).every((g) => g.status >= 2));
+  const rough = (c) => rev.groups.some((g) => g.s === c.s && g.a >= c.a && g.b <= c.b && g.last === 't');
+  rev.cdeck = [...rooted.filter(rough), ...rooted.filter((c) => !rough(c))].map((c) => c.id);
   return rev;
 }
 
@@ -58,6 +79,8 @@ const MIGRATIONS = {
   },
   // V2 → V3 : module d'apprentissage (position de départ, objectif lié).
   2: (s) => ({ ...s, schema: 3, revision: initLearning(s.revision, s.objectives) }),
+  // V3 → V4 : moteur de révision par chapitres.
+  3: (s) => ({ ...s, schema: 4, revision: initChapters(s.revision) }),
 };
 
 export function migrate(data) {
@@ -85,6 +108,11 @@ export function validate(s) {
   if (s.schema >= 3) {
     const L = s.revision.learning;
     if (!L || !Array.isArray(L.log) || !Array.isArray(L.off)) throw new Error('Module Apprentissage illisible');
+  }
+  if (s.schema >= 4) {
+    const r = s.revision;
+    if (!Array.isArray(r.chapters) || !Array.isArray(r.cdeck) || !Array.isArray(r.chistory)) throw new Error('Chapitres illisibles');
+    r.learning.lastRec ||= {};
   }
   for (const o of s.objectives) {
     if (!o.id || !isValidKey(o.startDate) || !Array.isArray(o.versions) || !o.versions.length || !Array.isArray(o.statusLog)) {
@@ -288,21 +316,69 @@ export class Store {
   }
 
   learn(y, date = todayKey()) {
-    const out = recordLearning(this.rev, date, y);
+    const out = recordLearning(this.rev, date, y, ayahCount);
     this.tickLinked(this.learning.linkedObjectiveId, date);
     this.save();
     return out;
   }
 
   anchor(date = todayKey()) {
-    const out = anchorGroup(this.rev, date);
+    const out = anchorGroup(this.rev, date, ayahCount);
     this.tickLinked(this.learning.linkedObjectiveId, date);
     this.save();
     return out;
   }
 
-  weekendDone(assembly, date = todayKey()) {
-    recordWeekend(this.rev, date, assembly);
+  // Jour de chapitre du matin (rappel, fin de chapitre, sourate fraîche), évalué fluide ou accrocs.
+  chapterDay(result, date = todayKey()) {
+    const out = recordChapterDay(this.rev, date, result, ayahCount);
+    this.tickLinked(this.learning.linkedObjectiveId, date);
+    this.save();
+    return out;
+  }
+
+  // ----- Paquet du soir (chapitres) -----
+  eveningReview(id, result, date = todayKey()) {
+    const out = reviewEvening(this.rev, id, result, date);
+    const o = this.objective(this.rev.linkedObjectiveId);
+    if (o) this.tickLinked(o.id, date);
+    this.save();
+    return out;
+  }
+
+  declineHarvest(id) {
+    chapter(this.rev, id).streak = 0;
+    this.save();
+  }
+
+  // Chapitre fluide plusieurs fois de suite : ses groupes À enraciner passent À récolter.
+  harvestChapter(id, date = todayKey()) {
+    const c = chapter(this.rev, id);
+    const gs = this.rev.groups.filter((g) => g.s === c.s && g.a >= c.a && g.b <= c.b && g.status === 2);
+    for (const g of gs) moveStatus(this.rev, g.id, 1, date);
+    c.streak = 0;
+    this.save();
+    return gs.length;
+  }
+
+  addChapter({ s, a, b, name }) {
+    const r = checkChapter(this.rev, { s: Number(s), a, b });
+    const c = { id: uid(), s: Number(s), ...r, name: (name || '').trim(), last: null, lastSeen: null, streak: 0, due: null, createdAt: now() };
+    this.rev.chapters.push(c);
+    this.save();
+    return c;
+  }
+
+  updateChapter(id, { a, b, name }) {
+    const c = chapter(this.rev, id);
+    const r = checkChapter(this.rev, { id, s: c.s, a, b });
+    Object.assign(c, r, { name: (name || '').trim(), updatedAt: now() });
+    this.save();
+  }
+
+  deleteChapter(id) {
+    this.rev.chapters = this.rev.chapters.filter((c) => c.id !== id);
+    this.rev.cdeck = this.rev.cdeck.filter((x) => x !== id);
     this.save();
   }
 

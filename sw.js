@@ -1,6 +1,6 @@
 // Fonctionnement hors connexion. Ne touche jamais aux données (stockées à part, dans le navigateur).
 // Changer CACHE à chaque nouvelle version de l'app.
-const CACHE = 'goa1-v3.0.0';
+const CACHE = 'goa1-v4.0.0';
 const FILES = [
   './',
   'index.html',
@@ -13,6 +13,8 @@ const FILES = [
   'js/revision.js',
   'js/seed.js',
   'js/learning.js',
+  'js/chapters.js',
+  'data/pages.json',
   'data/quran.json',
   'fonts/amiri-quran.woff2',
   'manifest.webmanifest',
@@ -34,7 +36,7 @@ self.addEventListener('activate', (e) => {
 });
 
 // Texte du Coran et police : ne changent pas, servis depuis le cache (évite de retélécharger 1,3 Mo).
-const STATIC = /\/(data\/quran\.json|fonts\/amiri-quran\.woff2)$/;
+const STATIC = /\/(data\/(quran|pages)\.json|fonts\/amiri-quran\.woff2)$/;
 
 // Le reste : réseau d'abord (pour recevoir les mises à jour), cache si pas de connexion.
 self.addEventListener('fetch', (e) => {

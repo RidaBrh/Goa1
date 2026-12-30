@@ -386,3 +386,8 @@ button.check.on { color: #fff; }
 .offlist { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .offlist .tag { display: inline-flex; align-items: center; gap: 6px; }
 .offlist .x { border: 0; background: none; color: inherit; padding: 0; font-size: 12px; cursor: pointer; }
+
+/* V4 : jour de chapitre */
+.chtitle { margin: 2px 2px 10px; }
+.chtitle b { display: block; font-size: 16px; }
+.chtitle small { color: var(--muted); font-size: 13px; }
